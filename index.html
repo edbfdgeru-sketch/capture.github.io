@@ -261,6 +261,14 @@
       padding: 2px 6px;
       border-radius: 6px;
     }
+    .badgeWarn {
+      font-size: 10px;
+      font-weight: 700;
+      color: #facc15;
+      background: rgba(250, 204, 21, 0.14);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
     .modelChecks {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -304,7 +312,7 @@
   <div id="topBar">
     <button id="btnPause" class="iconBtn" type="button" title="Pause / Resume">⏸</button>
     <button id="btnCapture" class="iconBtn" type="button" title="Capture Now">◎</button>
-    <button id="btnSettings" class="iconBtn" type="button" title="Settings & Free Key">⚙</button>
+    <button id="btnSettings" class="iconBtn" type="button" title="Settings & Free Keys">⚙</button>
   </div>
 
   <div id="hud">
@@ -324,32 +332,38 @@
   <div id="settingsOverlay">
     <div id="settingsSheet">
       <div class="sheetHeader">
-        <h2>Free AI Key &amp; Trigger</h2>
+        <h2>Free AI Keys &amp; Trigger</h2>
         <button id="btnCloseSettings" class="closeBtn" type="button">✕</button>
       </div>
 
       <div class="field">
         <label>
-          <span>OpenRouter API Key (One key runs all)</span>
-          <span class="badgeFree">FREE · NO CARD</span>
+          <span>Google AI Studio Key (Recommended)</span>
+          <span class="badgeFree">FREE · 1,500/DAY</span>
         </label>
-        <input id="keyOpenRouter" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
-        <div class="hint">Sign up free at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. Auto-falls back to <code>openrouter/free</code> if a model hits a rate limit (429).</div>
-
+        <input id="keyGemini" type="password" placeholder="AIza..." autocomplete="off" />
+        <div class="hint">Free, no credit card at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Runs Gemini Flash + Gemma 4 directly (avoids OpenRouter 503 overload).</div>
         <div class="modelChecks">
-          <label class="modelChk"><input id="chkNemotron" type="checkbox" checked /> Nemotron VL</label>
-          <label class="modelChk"><input id="chkGemma" type="checkbox" checked /> Gemma 4 26B</label>
-          <label class="modelChk"><input id="chkFreeRouter" type="checkbox" /> Free Router</label>
-          <label class="modelChk"><input id="chkOpenAI" type="checkbox" /> ChatGPT (paid)</label>
+          <label class="modelChk"><input id="chkGemFlash" type="checkbox" checked /> Gemini 3.5 Flash</label>
+          <label class="modelChk"><input id="chkGemGemma" type="checkbox" checked /> Gemma 4 26B</label>
         </div>
       </div>
 
       <hr class="divider" />
 
       <div class="field">
-        <label><span>Optional: OpenAI API Key (only if checked)</span></label>
-        <input id="keyOpenAI" type="password" placeholder="sk-... (optional)" autocomplete="off" />
+        <label>
+          <span>OpenRouter Key (Optional Backup)</span>
+          <span class="badgeWarn">CAN HIT 429/503</span>
+        </label>
+        <input id="keyOpenRouter" type="password" placeholder="sk-or-v1-... (optional)" autocomplete="off" />
+        <div class="modelChecks">
+          <label class="modelChk"><input id="chkORAuto" type="checkbox" /> Free Auto Router</label>
+          <label class="modelChk"><input id="chkORMeta" type="checkbox" /> Nemotron VL</label>
+        </div>
       </div>
+
+      <hr class="divider" />
 
       <div class="field">
         <label><span>Screen Change Sensitivity</span><span id="sensVal">8%</span></label>
@@ -374,8 +388,8 @@
       busy: false,
       sensitivity: 8,
       settleMs: 1200,
-      enabled: { nemotron: true, gemma: true, freeRouter: false, openai: false },
-      keys: { openrouter: '', openai: '' },
+      enabled: { gemFlash: true, gemGemma: true, orAuto: false, orMeta: false },
+      keys: { gemini: '', openrouter: '' },
       stream: null,
       prevFrame: null,
       watchTimer: null,
@@ -387,24 +401,29 @@
 
     function loadCfg() {
       try {
-        const raw = localStorage.getItem('autoscan_free_cfg_v2') || localStorage.getItem('autoscan_free_cfg_v1');
+        const raw = localStorage.getItem('autoscan_free_cfg_v3')
+          || localStorage.getItem('autoscan_free_cfg_v2')
+          || localStorage.getItem('autoscan_free_cfg_v1');
         if (!raw) return;
         const c = JSON.parse(raw);
         if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
         if (typeof c.settleMs === 'number') state.settleMs = c.settleMs;
-        if (c.keys) state.keys = { ...state.keys, ...c.keys };
+        if (c.keys) {
+          if (c.keys.gemini) state.keys.gemini = c.keys.gemini;
+          if (c.keys.openrouter) state.keys.openrouter = c.keys.openrouter;
+        }
         if (c.enabled) {
-          state.enabled.nemotron = c.enabled.nemotron !== undefined ? c.enabled.nemotron : true;
-          state.enabled.gemma = c.enabled.gemma !== undefined ? c.enabled.gemma : true;
-          state.enabled.freeRouter = Boolean(c.enabled.freeRouter);
-          state.enabled.openai = Boolean(c.enabled.openai);
+          if (c.enabled.gemFlash !== undefined) state.enabled.gemFlash = c.enabled.gemFlash;
+          if (c.enabled.gemGemma !== undefined) state.enabled.gemGemma = c.enabled.gemGemma;
+          if (c.enabled.orAuto !== undefined) state.enabled.orAuto = c.enabled.orAuto;
+          if (c.enabled.orMeta !== undefined) state.enabled.orMeta = c.enabled.orMeta;
         }
       } catch (e) {}
     }
 
     function saveCfg() {
       try {
-        localStorage.setItem('autoscan_free_cfg_v2', JSON.stringify({
+        localStorage.setItem('autoscan_free_cfg_v3', JSON.stringify({
           sensitivity: state.sensitivity,
           settleMs: state.settleMs,
           enabled: state.enabled,
@@ -414,9 +433,9 @@
     }
 
     function hasAnyKey() {
-      const orActive = state.keys.openrouter && (state.enabled.nemotron || state.enabled.gemma || state.enabled.freeRouter);
-      const oaActive = state.keys.openai && state.enabled.openai;
-      return Boolean(orActive || oaActive);
+      const gActive = state.keys.gemini && (state.enabled.gemFlash || state.enabled.gemGemma);
+      const orActive = state.keys.openrouter && (state.enabled.orAuto || state.enabled.orMeta);
+      return Boolean(gActive || orActive);
     }
 
     function setStatus(kind, text, guideClass = '') {
@@ -447,12 +466,6 @@
       return String(s).replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
       }[c]));
-    }
-
-    function shortModelName(modelId, fallback) {
-      if (!modelId) return fallback;
-      const tail = modelId.split('/').pop() || fallback;
-      return tail.replace(/:free$/i, '').slice(0, 18);
     }
 
     function showAnswer(results) {
@@ -513,6 +526,49 @@
       return m ? { option: m[1].toUpperCase(), label: '' } : null;
     }
 
+    // Direct Google AI Studio API (fast, reliable, free 1,500 req/day)
+    async function callGoogleAI(displayName, modelId, dataUrl) {
+      const base64 = dataUrl.split(',')[1];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': state.keys.gemini
+          },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: SYSTEM_PROMPT },
+                { inline_data: { mime_type: 'image/jpeg', data: base64 } }
+              ]
+            }],
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 220
+            }
+          })
+        });
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const j = await res.json();
+            if (j?.error?.message) detail = `${res.status}: ${String(j.error.message).slice(0, 70)}`;
+          } catch (e) {}
+          return { name: displayName, error: detail };
+        }
+        const data = await res.json();
+        const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        const parsed = parseJson(text);
+        if (!parsed) return { name: displayName, error: 'Unreadable reply' };
+        return { name: displayName, ...parsed };
+      } catch (e) {
+        return { name: displayName, error: e.message };
+      }
+    }
+
+    // OpenRouter backup with automatic retry on 429/500/502/503/404
     async function fetchOpenRouterOnce(model, dataUrl) {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -525,7 +581,7 @@
         body: JSON.stringify({
           model,
           temperature: 0,
-          max_tokens: 260,
+          max_tokens: 240,
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
@@ -535,33 +591,30 @@
       if (!res.ok) {
         let detail = `HTTP ${res.status}`;
         try {
-          const errJson = await res.json();
-          if (errJson?.error?.message) {
-            detail = `${res.status}: ${String(errJson.error.message).slice(0, 60)}`;
-          }
+          const j = await res.json();
+          if (j?.error?.message) detail = `${res.status}: ${String(j.error.message).slice(0, 60)}`;
         } catch (e) {}
         const err = new Error(detail);
         err.status = res.status;
         throw err;
       }
       const data = await res.json();
-      const content = data.choices?.[0]?.message?.content || '';
-      const parsed = parseJson(content);
+      const parsed = parseJson(data.choices?.[0]?.message?.content || '');
       if (!parsed) throw new Error('Unreadable reply');
-      return { ...parsed, actualModel: data.model || model };
+      return parsed;
     }
 
-    // Automatic retry/fallback to openrouter/free on 429 or 404
-    async function callOpenRouterWithFallback(displayName, model, dataUrl) {
+    async function callOpenRouterSafe(displayName, model, dataUrl, staggerMs = 0) {
+      if (staggerMs > 0) await new Promise((r) => setTimeout(r, staggerMs));
       try {
-        const r = await fetchOpenRouterOnce(model, dataUrl);
-        return { name: displayName, ...r };
+        const parsed = await fetchOpenRouterOnce(model, dataUrl);
+        return { name: displayName, ...parsed };
       } catch (e) {
-        if ((e.status === 429 || e.status === 404) && model !== 'openrouter/free') {
-          await new Promise((res) => setTimeout(res, 1100));
+        if ([404, 429, 500, 502, 503].includes(e.status)) {
+          await new Promise((r) => setTimeout(r, 1200));
           try {
-            const r2 = await fetchOpenRouterOnce('openrouter/free', dataUrl);
-            return { name: shortModelName(r2.actualModel, 'Free Auto'), ...r2 };
+            const parsed2 = await fetchOpenRouterOnce('openrouter/free', dataUrl);
+            return { name: displayName, ...parsed2 };
           } catch (e2) {
             return { name: displayName, error: e2.message };
           }
@@ -570,51 +623,23 @@
       }
     }
 
-    async function callOpenAI(dataUrl) {
-      try {
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${state.keys.openai}`
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            temperature: 0,
-            max_tokens: 120,
-            messages: [
-              { role: 'system', content: SYSTEM_PROMPT },
-              { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
-            ]
-          })
-        });
-        if (!res.ok) return { name: 'ChatGPT', error: `HTTP ${res.status}` };
-        const data = await res.json();
-        const parsed = parseJson(data.choices?.[0]?.message?.content);
-        if (!parsed) return { name: 'ChatGPT', error: 'Unreadable reply' };
-        return { name: 'ChatGPT', ...parsed };
-      } catch (e) {
-        return { name: 'ChatGPT', error: e.message };
-      }
-    }
-
     function grabFrame() {
       const v = $('video');
       if (!v || v.readyState < 2) return null;
       const c = $('snapCanvas');
-      const w = Math.min(960, v.videoWidth || 640);
+      const w = Math.min(768, v.videoWidth || 640);
       const h = Math.round(w * ((v.videoHeight || 360) / (v.videoWidth || 640)));
       c.width = w;
       c.height = h;
       c.getContext('2d').drawImage(v, 0, 0, w, h);
-      return c.toDataURL('image/jpeg', 0.82);
+      return c.toDataURL('image/jpeg', 0.72);
     }
 
     async function captureAndQuery() {
       if (state.busy) return;
       if (!hasAnyKey()) {
         setStatus('error', 'No API key set — tap ⚙');
-        showError('Get a free OpenRouter key at openrouter.ai/keys and paste it in Settings ⚙.');
+        showError('Add a free Google AI Studio key (aistudio.google.com/apikey) in Settings ⚙.');
         return;
       }
 
@@ -629,17 +654,17 @@
       setStatus('sending', 'Sent question — waiting for answer…', 'processing');
 
       const jobs = [];
-      if (state.keys.openrouter && state.enabled.nemotron) {
-        jobs.push(callOpenRouterWithFallback('Nemotron VL', 'nvidia/nemotron-3.5-super-vl:free', img));
+      if (state.keys.gemini && state.enabled.gemFlash) {
+        jobs.push(callGoogleAI('Gemini 3.5 Flash', 'gemini-3.5-flash-lite', img));
       }
-      if (state.keys.openrouter && state.enabled.gemma) {
-        jobs.push(callOpenRouterWithFallback('Gemma 4', 'google/gemma-4-26b-a4b-it:free', img));
+      if (state.keys.gemini && state.enabled.gemGemma) {
+        jobs.push(callGoogleAI('Gemma 4 26B', 'gemma-4-26b-a4b-it', img));
       }
-      if (state.keys.openrouter && state.enabled.freeRouter) {
-        jobs.push(callOpenRouterWithFallback('Free Router', 'openrouter/free', img));
+      if (state.keys.openrouter && state.enabled.orAuto) {
+        jobs.push(callOpenRouterSafe('OR Free', 'openrouter/free', img, 0));
       }
-      if (state.keys.openai && state.enabled.openai) {
-        jobs.push(callOpenAI(img));
+      if (state.keys.openrouter && state.enabled.orMeta) {
+        jobs.push(callOpenRouterSafe('Nemotron VL', 'nvidia/nemotron-3.5-super-vl:free', img, 450));
       }
 
       setStatus('sending', 'Processing answer…', 'processing');
@@ -724,12 +749,12 @@
     $('btnCapture').addEventListener('click', () => captureAndQuery());
 
     $('btnSettings').addEventListener('click', () => {
+      $('keyGemini').value = state.keys.gemini;
       $('keyOpenRouter').value = state.keys.openrouter;
-      $('keyOpenAI').value = state.keys.openai;
-      $('chkNemotron').checked = state.enabled.nemotron;
-      $('chkGemma').checked = state.enabled.gemma;
-      $('chkFreeRouter').checked = state.enabled.freeRouter;
-      $('chkOpenAI').checked = state.enabled.openai;
+      $('chkGemFlash').checked = state.enabled.gemFlash;
+      $('chkGemGemma').checked = state.enabled.gemGemma;
+      $('chkORAuto').checked = state.enabled.orAuto;
+      $('chkORMeta').checked = state.enabled.orMeta;
       $('cfgSens').value = state.sensitivity;
       $('sensVal').textContent = `${state.sensitivity}%`;
       $('cfgDelay').value = (state.settleMs / 1000).toFixed(1);
@@ -745,12 +770,12 @@
     $('cfgDelay').addEventListener('input', (e) => { $('delayVal').textContent = `${Number(e.target.value).toFixed(1)}s`; });
 
     $('btnSave').addEventListener('click', () => {
+      state.keys.gemini = $('keyGemini').value.trim();
       state.keys.openrouter = $('keyOpenRouter').value.trim();
-      state.keys.openai = $('keyOpenAI').value.trim();
-      state.enabled.nemotron = $('chkNemotron').checked;
-      state.enabled.gemma = $('chkGemma').checked;
-      state.enabled.freeRouter = $('chkFreeRouter').checked;
-      state.enabled.openai = $('chkOpenAI').checked;
+      state.enabled.gemFlash = $('chkGemFlash').checked;
+      state.enabled.gemGemma = $('chkGemGemma').checked;
+      state.enabled.orAuto = $('chkORAuto').checked;
+      state.enabled.orMeta = $('chkORMeta').checked;
       state.sensitivity = Number($('cfgSens').value);
       state.settleMs = Math.round(Number($('cfgDelay').value) * 1000);
       saveCfg();
