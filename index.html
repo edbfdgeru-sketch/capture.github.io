@@ -15,7 +15,6 @@
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     }
 
-    /* Full-screen camera */
     #video {
       position: fixed;
       inset: 0;
@@ -25,7 +24,6 @@
       background: #000;
     }
 
-    /* Subtle frame guide */
     #guide {
       position: fixed;
       inset: 10% 6% 28% 6%;
@@ -38,7 +36,6 @@
     #guide.processing { border-color: #38bdf8; }
     #guide.ready { border-color: #22c55e; }
 
-    /* Minimal top-right controls */
     #topBar {
       position: fixed;
       top: max(14px, env(safe-area-inset-top));
@@ -64,7 +61,6 @@
     }
     .iconBtn:active { transform: scale(0.94); }
 
-    /* Single Black Status & Answer Box */
     #hud {
       position: fixed;
       left: max(14px, env(safe-area-inset-left));
@@ -200,7 +196,6 @@
       cursor: pointer;
     }
 
-    /* Minimal Settings Drawer */
     #settingsOverlay {
       position: fixed;
       inset: 0;
@@ -312,7 +307,6 @@
     <button id="btnSettings" class="iconBtn" type="button" title="Settings & Free Key">⚙</button>
   </div>
 
-  <!-- Compact Black Status & Answer Box -->
   <div id="hud">
     <div id="statusRow">
       <div id="statusLeft">
@@ -324,11 +318,9 @@
     <div id="answerArea"></div>
   </div>
 
-  <!-- Hidden canvases for change detection & snapshot -->
   <canvas id="diffCanvas" width="64" height="36" style="display:none"></canvas>
   <canvas id="snapCanvas" style="display:none"></canvas>
 
-  <!-- Minimal Settings Sheet -->
   <div id="settingsOverlay">
     <div id="settingsSheet">
       <div class="sheetHeader">
@@ -342,11 +334,11 @@
           <span class="badgeFree">FREE · NO CARD</span>
         </label>
         <input id="keyOpenRouter" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
-        <div class="hint">Sign up free at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> (no credit card). Free models below cost $0 (up to 50 req/day).</div>
+        <div class="hint">Sign up free at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. Auto-falls back to <code>openrouter/free</code> if a model hits a rate limit (429).</div>
 
         <div class="modelChecks">
-          <label class="modelChk"><input id="chkGemma" type="checkbox" checked /> Gemma 4 31B</label>
-          <label class="modelChk"><input id="chkQwen" type="checkbox" checked /> Qwen 3.8 27B</label>
+          <label class="modelChk"><input id="chkNemotron" type="checkbox" checked /> Nemotron VL</label>
+          <label class="modelChk"><input id="chkGemma" type="checkbox" checked /> Gemma 4 26B</label>
           <label class="modelChk"><input id="chkFreeRouter" type="checkbox" /> Free Router</label>
           <label class="modelChk"><input id="chkOpenAI" type="checkbox" /> ChatGPT (paid)</label>
         </div>
@@ -382,7 +374,7 @@
       busy: false,
       sensitivity: 8,
       settleMs: 1200,
-      enabled: { gemma: true, qwen: true, freeRouter: false, openai: false },
+      enabled: { nemotron: true, gemma: true, freeRouter: false, openai: false },
       keys: { openrouter: '', openai: '' },
       stream: null,
       prevFrame: null,
@@ -391,23 +383,28 @@
     };
 
     const SYSTEM_PROMPT =
-      'Read the multiple-choice question in this photo. Reply ONLY with raw JSON: {"option":"B","label":"Short text of option"}';
+      'Read the multiple-choice question in this photo. Solve it carefully and reply ONLY with raw JSON: {"option":"B","label":"Short text of option"}';
 
     function loadCfg() {
       try {
-        const raw = localStorage.getItem('autoscan_free_cfg_v1');
+        const raw = localStorage.getItem('autoscan_free_cfg_v2') || localStorage.getItem('autoscan_free_cfg_v1');
         if (!raw) return;
         const c = JSON.parse(raw);
         if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
         if (typeof c.settleMs === 'number') state.settleMs = c.settleMs;
-        if (c.enabled) state.enabled = { ...state.enabled, ...c.enabled };
         if (c.keys) state.keys = { ...state.keys, ...c.keys };
+        if (c.enabled) {
+          state.enabled.nemotron = c.enabled.nemotron !== undefined ? c.enabled.nemotron : true;
+          state.enabled.gemma = c.enabled.gemma !== undefined ? c.enabled.gemma : true;
+          state.enabled.freeRouter = Boolean(c.enabled.freeRouter);
+          state.enabled.openai = Boolean(c.enabled.openai);
+        }
       } catch (e) {}
     }
 
     function saveCfg() {
       try {
-        localStorage.setItem('autoscan_free_cfg_v1', JSON.stringify({
+        localStorage.setItem('autoscan_free_cfg_v2', JSON.stringify({
           sensitivity: state.sensitivity,
           settleMs: state.settleMs,
           enabled: state.enabled,
@@ -417,7 +414,7 @@
     }
 
     function hasAnyKey() {
-      const orActive = state.keys.openrouter && (state.enabled.gemma || state.enabled.qwen || state.enabled.freeRouter);
+      const orActive = state.keys.openrouter && (state.enabled.nemotron || state.enabled.gemma || state.enabled.freeRouter);
       const oaActive = state.keys.openai && state.enabled.openai;
       return Boolean(orActive || oaActive);
     }
@@ -452,43 +449,49 @@
       }[c]));
     }
 
+    function shortModelName(modelId, fallback) {
+      if (!modelId) return fallback;
+      const tail = modelId.split('/').pop() || fallback;
+      return tail.replace(/:free$/i, '').slice(0, 18);
+    }
+
     function showAnswer(results) {
-      const entries = Object.entries(results).filter(([, r]) => r && r.option && r.option !== '?');
-      const errors = Object.entries(results).filter(([, r]) => r && r.error);
+      const entries = results.filter((r) => r && r.option && r.option !== '?');
+      const errors = results.filter((r) => r && r.error);
       const area = $('answerArea');
 
       if (entries.length === 0) {
         const errText = errors.length
-          ? errors.map(([name, r]) => `${name}: ${r.error}`).join(' · ')
+          ? errors.map((r) => `${r.name}: ${escapeHtml(r.error)}`).join(' · ')
           : 'No valid option detected. Check framing and key.';
         setStatus('error', 'Error reading answer');
         showError(errText, false);
         return;
       }
 
-      const unique = [...new Set(entries.map(([, r]) => r.option.toUpperCase()))];
+      const unique = [...new Set(entries.map((r) => r.option.toUpperCase()))];
       area.className = 'show';
 
       if (unique.length === 1) {
         const opt = unique[0];
-        const names = entries.map(([name]) => name).join(' + ');
-        const lbl = entries[0][1].label || '';
+        const names = entries.map((r) => r.name).join(' + ');
+        const lbl = entries[0].label || '';
         setStatus('wait', 'Answer is here — watching next', 'ready');
         area.innerHTML = `
           <div class="matchAnswer">
             <div class="bigOpt">${opt}</div>
             <div class="matchMeta">
               <div class="matchTitle">Option ${opt}${lbl ? ' · ' + escapeHtml(lbl) : ''}</div>
-              <div class="matchSub">Match (${names})</div>
+              <div class="matchSub">${entries.length > 1 ? 'Match' : 'Single answer'} (${escapeHtml(names)})</div>
             </div>
           </div>
         `;
       } else {
         setStatus('detected', 'Answers differ — compare below', 'active');
         area.innerHTML = `<div class="splitList">` +
-          entries.map(([name, r]) => `
+          entries.map((r) => `
             <div class="splitRow">
-              <span class="splitModel">${name}</span>
+              <span class="splitModel">${escapeHtml(r.name)}</span>
               <span class="splitOpt">Option ${r.option.toUpperCase()}</span>
             </div>
           `).join('') +
@@ -504,11 +507,13 @@
         const opt = String(obj.option || '').trim().toUpperCase().match(/^[A-E]/)?.[0];
         if (opt) return { option: opt, label: String(obj.label || '').slice(0, 50) };
       } catch (e) {}
-      const m = clean.match(/\b(?:option|answer)\s*[:\-]?\s*([A-E])\b/i) || clean.match(/\b([A-E])\b/);
+      const m = clean.match(/"option"\s*:\s*"([A-E])"/i)
+        || clean.match(/\b(?:option|answer)\s*[:\-]?\s*([A-E])\b/i)
+        || clean.match(/\b([A-E])\b/);
       return m ? { option: m[1].toUpperCase(), label: '' } : null;
     }
 
-    async function callOpenRouter(model, dataUrl) {
+    async function fetchOpenRouterOnce(model, dataUrl) {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -520,38 +525,77 @@
         body: JSON.stringify({
           model,
           temperature: 0,
-          max_tokens: 90,
+          max_tokens: 260,
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
           ]
         })
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error?.message) {
+            detail = `${res.status}: ${String(errJson.error.message).slice(0, 60)}`;
+          }
+        } catch (e) {}
+        const err = new Error(detail);
+        err.status = res.status;
+        throw err;
+      }
       const data = await res.json();
-      return parseJson(data.choices?.[0]?.message?.content);
+      const content = data.choices?.[0]?.message?.content || '';
+      const parsed = parseJson(content);
+      if (!parsed) throw new Error('Unreadable reply');
+      return { ...parsed, actualModel: data.model || model };
+    }
+
+    // Automatic retry/fallback to openrouter/free on 429 or 404
+    async function callOpenRouterWithFallback(displayName, model, dataUrl) {
+      try {
+        const r = await fetchOpenRouterOnce(model, dataUrl);
+        return { name: displayName, ...r };
+      } catch (e) {
+        if ((e.status === 429 || e.status === 404) && model !== 'openrouter/free') {
+          await new Promise((res) => setTimeout(res, 1100));
+          try {
+            const r2 = await fetchOpenRouterOnce('openrouter/free', dataUrl);
+            return { name: shortModelName(r2.actualModel, 'Free Auto'), ...r2 };
+          } catch (e2) {
+            return { name: displayName, error: e2.message };
+          }
+        }
+        return { name: displayName, error: e.message };
+      }
     }
 
     async function callOpenAI(dataUrl) {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${state.keys.openai}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          temperature: 0,
-          max_tokens: 90,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
-          ]
-        })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      return parseJson(data.choices?.[0]?.message?.content);
+      try {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${state.keys.openai}`
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            temperature: 0,
+            max_tokens: 120,
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
+            ]
+          })
+        });
+        if (!res.ok) return { name: 'ChatGPT', error: `HTTP ${res.status}` };
+        const data = await res.json();
+        const parsed = parseJson(data.choices?.[0]?.message?.content);
+        if (!parsed) return { name: 'ChatGPT', error: 'Unreadable reply' };
+        return { name: 'ChatGPT', ...parsed };
+      } catch (e) {
+        return { name: 'ChatGPT', error: e.message };
+      }
     }
 
     function grabFrame() {
@@ -563,14 +607,14 @@
       c.width = w;
       c.height = h;
       c.getContext('2d').drawImage(v, 0, 0, w, h);
-      return c.toDataURL('image/jpeg', 0.8);
+      return c.toDataURL('image/jpeg', 0.82);
     }
 
     async function captureAndQuery() {
       if (state.busy) return;
       if (!hasAnyKey()) {
         setStatus('error', 'No API key set — tap ⚙');
-        showError('Get a free OpenRouter key at openrouter.ai/keys (no credit card) and paste it in Settings ⚙.');
+        showError('Get a free OpenRouter key at openrouter.ai/keys and paste it in Settings ⚙.');
         return;
       }
 
@@ -584,40 +628,22 @@
       clearAnswer();
       setStatus('sending', 'Sent question — waiting for answer…', 'processing');
 
-      const results = {};
       const jobs = [];
-
-      if (state.keys.openrouter && state.enabled.gemma) {
-        jobs.push(
-          callOpenRouter('google/gemma-4-31b-it:free', img)
-            .then((r) => { results['Gemma 4'] = r; })
-            .catch((e) => { results['Gemma 4'] = { error: e.message }; })
-        );
+      if (state.keys.openrouter && state.enabled.nemotron) {
+        jobs.push(callOpenRouterWithFallback('Nemotron VL', 'nvidia/nemotron-3.5-super-vl:free', img));
       }
-      if (state.keys.openrouter && state.enabled.qwen) {
-        jobs.push(
-          callOpenRouter('qwen/qwen3.8-27b:free', img)
-            .then((r) => { results['Qwen 3.8'] = r; })
-            .catch((e) => { results['Qwen 3.8'] = { error: e.message }; })
-        );
+      if (state.keys.openrouter && state.enabled.gemma) {
+        jobs.push(callOpenRouterWithFallback('Gemma 4', 'google/gemma-4-26b-a4b-it:free', img));
       }
       if (state.keys.openrouter && state.enabled.freeRouter) {
-        jobs.push(
-          callOpenRouter('openrouter/free', img)
-            .then((r) => { results['Free Router'] = r; })
-            .catch((e) => { results['Free Router'] = { error: e.message }; })
-        );
+        jobs.push(callOpenRouterWithFallback('Free Router', 'openrouter/free', img));
       }
       if (state.keys.openai && state.enabled.openai) {
-        jobs.push(
-          callOpenAI(img)
-            .then((r) => { results['ChatGPT'] = r; })
-            .catch((e) => { results['ChatGPT'] = { error: e.message }; })
-        );
+        jobs.push(callOpenAI(img));
       }
 
       setStatus('sending', 'Processing answer…', 'processing');
-      await Promise.all(jobs);
+      const results = await Promise.all(jobs);
       showAnswer(results);
       state.busy = false;
     }
@@ -664,7 +690,7 @@
       clearAnswer();
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          throw new Error('Browser blocked camera. Open this file from your GitHub Pages HTTPS URL on your phone.');
+          throw new Error('Browser blocked camera. Open this file from your GitHub Pages HTTPS URL.');
         }
         if (state.stream) {
           state.stream.getTracks().forEach((t) => t.stop());
@@ -684,7 +710,6 @@
       }
     }
 
-    // UI events
     $('btnPause').addEventListener('click', () => {
       state.paused = !state.paused;
       $('btnPause').textContent = state.paused ? '▶' : '⏸';
@@ -701,8 +726,8 @@
     $('btnSettings').addEventListener('click', () => {
       $('keyOpenRouter').value = state.keys.openrouter;
       $('keyOpenAI').value = state.keys.openai;
+      $('chkNemotron').checked = state.enabled.nemotron;
       $('chkGemma').checked = state.enabled.gemma;
-      $('chkQwen').checked = state.enabled.qwen;
       $('chkFreeRouter').checked = state.enabled.freeRouter;
       $('chkOpenAI').checked = state.enabled.openai;
       $('cfgSens').value = state.sensitivity;
@@ -722,8 +747,8 @@
     $('btnSave').addEventListener('click', () => {
       state.keys.openrouter = $('keyOpenRouter').value.trim();
       state.keys.openai = $('keyOpenAI').value.trim();
+      state.enabled.nemotron = $('chkNemotron').checked;
       state.enabled.gemma = $('chkGemma').checked;
-      state.enabled.qwen = $('chkQwen').checked;
       state.enabled.freeRouter = $('chkFreeRouter').checked;
       state.enabled.openai = $('chkOpenAI').checked;
       state.sensitivity = Number($('cfgSens').value);
