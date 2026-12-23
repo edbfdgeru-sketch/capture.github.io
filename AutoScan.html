@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>AutoScan</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+
+    /* Full-screen camera */
+    #video {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #000;
+    }
+
+    /* Subtle frame guide */
+    #guide {
+      position: fixed;
+      inset: 10% 6% 28% 6%;
+      border: 1.5px solid rgba(255, 255, 255, 0.25);
+      border-radius: 16px;
+      pointer-events: none;
+      transition: border-color 0.2s ease;
+    }
+    #guide.active { border-color: #facc15; }
+    #guide.processing { border-color: #38bdf8; }
+    #guide.ready { border-color: #22c55e; }
+
+    /* Minimal top-right controls */
+    #topBar {
+      position: fixed;
+      top: max(14px, env(safe-area-inset-top));
+      right: max(14px, env(safe-area-inset-right));
+      display: flex;
+      gap: 10px;
+      z-index: 20;
+    }
+    .iconBtn {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #fff;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .iconBtn:active { transform: scale(0.94); }
+
+    /* Single Black Status & Answer Box */
+    #hud {
+      position: fixed;
+      left: max(14px, env(safe-area-inset-left));
+      right: max(14px, env(safe-area-inset-right));
+      bottom: max(18px, env(safe-area-inset-bottom));
+      max-width: 460px;
+      margin: 0 auto;
+      background: rgba(0, 0, 0, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 18px;
+      padding: 14px 16px;
+      z-index: 20;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    #statusRow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    #statusLeft {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    #dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #22c55e;
+      flex-shrink: 0;
+    }
+    #dot.pulse { animation: pulse 1.2s infinite; }
+    #dot.wait { background: #22c55e; }
+    #dot.detected { background: #facc15; }
+    #dot.sending { background: #38bdf8; }
+    #dot.error { background: #ef4444; }
+    #dot.paused { background: #71717a; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    #statusText {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: #f4f4f5;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #diffText {
+      font-size: 11px;
+      color: #a1a1aa;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    #answerArea {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      display: none;
+    }
+    #answerArea.show { display: block; }
+
+    .matchAnswer {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .bigOpt {
+      width: 54px;
+      height: 54px;
+      border-radius: 14px;
+      background: #22c55e;
+      color: #052e16;
+      font-size: 30px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .matchMeta {
+      min-width: 0;
+    }
+    .matchTitle {
+      font-size: 19px;
+      font-weight: 800;
+      color: #fff;
+      line-height: 1.15;
+    }
+    .matchSub {
+      font-size: 12px;
+      color: #86efac;
+      margin-top: 2px;
+    }
+
+    .splitList {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .splitRow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(250, 204, 21, 0.1);
+      border: 1px solid rgba(250, 204, 21, 0.35);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 13px;
+    }
+    .splitModel { font-weight: 700; color: #fde68a; }
+    .splitOpt { font-weight: 800; font-size: 15px; color: #fff; }
+    .errorMsg { font-size: 12px; color: #fca5a5; line-height: 1.4; }
+    .retryBtn {
+      margin-top: 8px;
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: none;
+      background: #22c55e;
+      color: #052e16;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Minimal Settings Drawer */
+    #settingsOverlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.8);
+      z-index: 40;
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+    }
+    #settingsOverlay.open { display: flex; }
+    #settingsSheet {
+      width: 100%;
+      max-width: 480px;
+      max-height: 88vh;
+      overflow-y: auto;
+      background: #09090b;
+      border-top: 1px solid #27272a;
+      border-radius: 20px 20px 0 0;
+      padding: 20px 18px max(24px, env(safe-area-inset-bottom));
+    }
+    .sheetHeader {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    .sheetHeader h2 { font-size: 16px; font-weight: 700; }
+    .closeBtn {
+      background: #18181b;
+      border: 1px solid #3f3f46;
+      color: #fff;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .field { margin-bottom: 14px; }
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: #d4d4d8;
+      margin-bottom: 5px;
+    }
+    .field input[type="password"],
+    .field input[type="text"] {
+      width: 100%;
+      background: #18181b;
+      border: 1px solid #3f3f46;
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #fff;
+      font-size: 13px;
+    }
+    .field input[type="range"] { width: 100%; accent-color: #22c55e; }
+    .saveBtn {
+      width: 100%;
+      padding: 12px;
+      border-radius: 12px;
+      border: none;
+      background: #22c55e;
+      color: #052e16;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      margin-top: 6px;
+    }
+    .hint { font-size: 11px; color: #71717a; margin-top: 4px; line-height: 1.35; }
+  </style>
+</head>
+<body>
+
+  <video id="video" autoplay playsinline muted></video>
+  <div id="guide"></div>
+
+  <div id="topBar">
+    <button id="btnPause" class="iconBtn" type="button" title="Pause / Resume">⏸</button>
+    <button id="btnCapture" class="iconBtn" type="button" title="Capture Now">◎</button>
+    <button id="btnSettings" class="iconBtn" type="button" title="Settings & API Keys">⚙</button>
+  </div>
+
+  <!-- Compact Black Status & Answer Box -->
+  <div id="hud">
+    <div id="statusRow">
+      <div id="statusLeft">
+        <span id="dot" class="wait pulse"></span>
+        <span id="statusText">Starting camera…</span>
+      </div>
+      <span id="diffText">0%</span>
+    </div>
+    <div id="answerArea"></div>
+  </div>
+
+  <!-- Hidden canvases for change detection & snapshot -->
+  <canvas id="diffCanvas" width="64" height="36" style="display:none"></canvas>
+  <canvas id="snapCanvas" style="display:none"></canvas>
+
+  <!-- Minimal Settings Sheet -->
+  <div id="settingsOverlay">
+    <div id="settingsSheet">
+      <div class="sheetHeader">
+        <h2>API Keys &amp; Trigger</h2>
+        <button id="btnCloseSettings" class="closeBtn" type="button">✕</button>
+      </div>
+
+      <div class="field">
+        <label><span>ChatGPT — OpenAI API Key</span><input id="chkOpenAI" type="checkbox" checked /></label>
+        <input id="keyOpenAI" type="password" placeholder="sk-..." autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label><span>Meta AI (Llama) — OpenRouter API Key</span><input id="chkMeta" type="checkbox" checked /></label>
+        <input id="keyOpenRouter" type="password" placeholder="sk-or-..." autocomplete="off" />
+        <div class="hint">Also runs Claude automatically if Anthropic key below is left empty.</div>
+      </div>
+
+      <div class="field">
+        <label><span>Claude — Anthropic API Key (optional)</span><input id="chkClaude" type="checkbox" checked /></label>
+        <input id="keyAnthropic" type="password" placeholder="sk-ant-..." autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label><span>Screen Change Sensitivity</span><span id="sensVal">8%</span></label>
+        <input id="cfgSens" type="range" min="2" max="25" step="1" value="8" />
+        <div class="hint">Lower = triggers on smaller question text changes. Raise if glare causes false scans.</div>
+      </div>
+
+      <div class="field">
+        <label><span>Wait After Change (seconds)</span><span id="delayVal">1.2s</span></label>
+        <input id="cfgDelay" type="range" min="0.4" max="3.0" step="0.2" value="1.2" />
+      </div>
+
+      <button id="btnSave" class="saveBtn" type="button">Save &amp; Start Watching</button>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    const state = {
+      paused: false,
+      busy: false,
+      sensitivity: 8,
+      settleMs: 1200,
+      enabled: { openai: true, meta: true, claude: true },
+      keys: { openai: '', openrouter: '', anthropic: '' },
+      stream: null,
+      prevFrame: null,
+      watchTimer: null,
+      settleTimer: null
+    };
+
+    const SYSTEM_PROMPT =
+      'Read the multiple-choice question in this photo. Reply ONLY with raw JSON: {"option":"B","label":"Short text of option"}';
+
+    function loadCfg() {
+      try {
+        const raw = localStorage.getItem('autoscan_live_cfg_v1');
+        if (!raw) return;
+        const c = JSON.parse(raw);
+        if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
+        if (typeof c.settleMs === 'number') state.settleMs = c.settleMs;
+        if (c.enabled) state.enabled = { ...state.enabled, ...c.enabled };
+        if (c.keys) state.keys = { ...state.keys, ...c.keys };
+      } catch (e) {}
+    }
+
+    function saveCfg() {
+      try {
+        localStorage.setItem('autoscan_live_cfg_v1', JSON.stringify({
+          sensitivity: state.sensitivity,
+          settleMs: state.settleMs,
+          enabled: state.enabled,
+          keys: state.keys
+        }));
+      } catch (e) {}
+    }
+
+    function hasAnyKey() {
+      return Boolean(
+        (state.enabled.openai && state.keys.openai) ||
+        (state.enabled.meta && state.keys.openrouter) ||
+        (state.enabled.claude && (state.keys.anthropic || state.keys.openrouter))
+      );
+    }
+
+    function setStatus(kind, text, guideClass = '') {
+      const dot = $('dot');
+      dot.className = kind;
+      if (kind === 'wait' || kind === 'sending' || kind === 'detected') {
+        dot.classList.add('pulse');
+      }
+      $('statusText').textContent = text;
+      $('guide').className = guideClass;
+    }
+
+    function clearAnswer() {
+      $('answerArea').className = '';
+      $('answerArea').innerHTML = '';
+    }
+
+    function showError(msg, showRetry = false) {
+      const area = $('answerArea');
+      area.className = 'show';
+      area.innerHTML = `<div class="errorMsg">${msg}</div>` +
+        (showRetry ? `<button id="btnRetryCam" class="retryBtn" type="button">Retry Camera</button>` : '');
+      const retry = $('btnRetryCam');
+      if (retry) retry.addEventListener('click', startCamera);
+    }
+
+    function showAnswer(results) {
+      const entries = Object.entries(results).filter(([, r]) => r && r.option && r.option !== '?');
+      const errors = Object.entries(results).filter(([, r]) => r && r.error);
+      const area = $('answerArea');
+
+      if (entries.length === 0) {
+        const errText = errors.length
+          ? errors.map(([name, r]) => `${name}: ${r.error}`).join(' · ')
+          : 'No valid option detected. Check framing and API keys.';
+        setStatus('error', 'Error reading answer');
+        showError(errText, false);
+        return;
+      }
+
+      const unique = [...new Set(entries.map(([, r]) => r.option.toUpperCase()))];
+      area.className = 'show';
+
+      if (unique.length === 1) {
+        const opt = unique[0];
+        const names = entries.map(([name]) => name).join(' + ');
+        const lbl = entries[0][1].label || '';
+        setStatus('wait', 'Answer is here — watching next', 'ready');
+        area.innerHTML = `
+          <div class="matchAnswer">
+            <div class="bigOpt">${opt}</div>
+            <div class="matchMeta">
+              <div class="matchTitle">Option ${opt}${lbl ? ' · ' + escapeHtml(lbl) : ''}</div>
+              <div class="matchSub">Match (${names})</div>
+            </div>
+          </div>
+        `;
+      } else {
+        setStatus('detected', 'Answers differ — compare below', 'active');
+        area.innerHTML = `<div class="splitList">` +
+          entries.map(([name, r]) => `
+            <div class="splitRow">
+              <span class="splitModel">${name}</span>
+              <span class="splitOpt">Option ${r.option.toUpperCase()}</span>
+            </div>
+          `).join('') +
+          `</div>`;
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    function parseJson(raw) {
+      if (!raw) return null;
+      const clean = raw.replace(/```json|```/gi, '').trim();
+      try {
+        const obj = JSON.parse(clean);
+        const opt = String(obj.option || '').trim().toUpperCase().match(/^[A-E]/)?.[0];
+        if (opt) return { option: opt, label: String(obj.label || '').slice(0, 50) };
+      } catch (e) {}
+      const m = clean.match(/\b(?:option|answer)\s*[:\-]?\s*([A-E])\b/i) || clean.match(/\b([A-E])\b/);
+      return m ? { option: m[1].toUpperCase(), label: '' } : null;
+    }
+
+    async function callOpenAI(dataUrl) {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${state.keys.openai}`
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          temperature: 0,
+          max_tokens: 90,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return parseJson(data.choices?.[0]?.message?.content);
+    }
+
+    async function callOpenRouter(model, dataUrl) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${state.keys.openrouter}`,
+          'HTTP-Referer': location.origin || 'https://autoscan.local',
+          'X-Title': 'AutoScan'
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 90,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return parseJson(data.choices?.[0]?.message?.content);
+    }
+
+    async function callAnthropic(dataUrl) {
+      const base64 = dataUrl.split(',')[1];
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': state.keys.anthropic,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true'
+        },
+        body: JSON.stringify({
+          model: 'claude-3-5-haiku-20241022',
+          max_tokens: 90,
+          system: SYSTEM_PROMPT,
+          messages: [{
+            role: 'user',
+            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64 } }]
+          }]
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return parseJson(data.content?.[0]?.text);
+    }
+
+    function grabFrame() {
+      const v = $('video');
+      if (!v || v.readyState < 2) return null;
+      const c = $('snapCanvas');
+      const w = Math.min(960, v.videoWidth || 640);
+      const h = Math.round(w * ((v.videoHeight || 360) / (v.videoWidth || 640)));
+      c.width = w;
+      c.height = h;
+      c.getContext('2d').drawImage(v, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', 0.8);
+    }
+
+    async function captureAndQuery() {
+      if (state.busy) return;
+      if (!hasAnyKey()) {
+        setStatus('error', 'No API keys set — tap ⚙');
+        showError('Add at least one API key (OpenAI, OpenRouter, or Anthropic) in Settings ⚙.');
+        return;
+      }
+
+      const img = grabFrame();
+      if (!img) {
+        setStatus('error', 'Camera frame not ready');
+        return;
+      }
+
+      state.busy = true;
+      clearAnswer();
+      setStatus('sending', 'Sent question — waiting for answer…', 'processing');
+
+      const results = {};
+      const jobs = [];
+
+      if (state.enabled.openai && state.keys.openai) {
+        jobs.push(
+          callOpenAI(img)
+            .then((r) => { results['ChatGPT'] = r; })
+            .catch((e) => { results['ChatGPT'] = { error: e.message }; })
+        );
+      }
+      if (state.enabled.meta && state.keys.openrouter) {
+        jobs.push(
+          callOpenRouter('meta-llama/llama-3.2-11b-vision-instruct', img)
+            .then((r) => { results['Meta AI'] = r; })
+            .catch((e) => { results['Meta AI'] = { error: e.message }; })
+        );
+      }
+      if (state.enabled.claude) {
+        if (state.keys.anthropic) {
+          jobs.push(
+            callAnthropic(img)
+              .then((r) => { results['Claude'] = r; })
+              .catch((e) => { results['Claude'] = { error: e.message }; })
+          );
+        } else if (state.keys.openrouter) {
+          jobs.push(
+            callOpenRouter('anthropic/claude-3.5-haiku', img)
+              .then((r) => { results['Claude'] = r; })
+              .catch((e) => { results['Claude'] = { error: e.message }; })
+          );
+        }
+      }
+
+      setStatus('sending', 'Processing answer…', 'processing');
+      await Promise.all(jobs);
+      showAnswer(results);
+      state.busy = false;
+    }
+
+    function startWatchLoop() {
+      if (state.watchTimer) clearInterval(state.watchTimer);
+      state.watchTimer = setInterval(() => {
+        if (state.paused || state.busy) return;
+        const v = $('video');
+        if (!v || v.readyState < 2) return;
+
+        const dc = $('diffCanvas');
+        const ctx = dc.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(v, 0, 0, dc.width, dc.height);
+        const frame = ctx.getImageData(0, 0, dc.width, dc.height).data;
+
+        if (!state.prevFrame) {
+          state.prevFrame = new Uint8ClampedArray(frame);
+          return;
+        }
+
+        let diffSum = 0;
+        const pixels = dc.width * dc.height;
+        for (let i = 0; i < frame.length; i += 4) {
+          const l1 = (state.prevFrame[i] + state.prevFrame[i + 1] + state.prevFrame[i + 2]) / 3;
+          const l2 = (frame[i] + frame[i + 1] + frame[i + 2]) / 3;
+          diffSum += Math.abs(l2 - l1);
+        }
+        const pct = (diffSum / (pixels * 255)) * 100;
+        state.prevFrame.set(frame);
+        $('diffText').textContent = `${pct.toFixed(0)}%`;
+
+        if (pct >= state.sensitivity) {
+          clearTimeout(state.settleTimer);
+          clearAnswer();
+          setStatus('detected', 'Question changed — capturing…', 'active');
+          state.settleTimer = setTimeout(captureAndQuery, state.settleMs);
+        }
+      }, 400);
+    }
+
+    async function startCamera() {
+      setStatus('sending', 'Opening camera…');
+      clearAnswer();
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Browser blocked camera. Host this file on HTTPS (e.g., Netlify Drop or GitHub Pages) and open it directly in Chrome/Safari.');
+        }
+        if (state.stream) {
+          state.stream.getTracks().forEach((t) => t.stop());
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        state.stream = stream;
+        $('video').srcObject = stream;
+        state.prevFrame = null;
+        startWatchLoop();
+
+        if (hasAnyKey()) {
+          setStatus('wait', 'Waiting for question');
+        } else {
+          setStatus('wait', 'Camera ready — add API keys in ⚙');
+        }
+      } catch (err) {
+        setStatus('error', 'Camera blocked');
+        showError(
+          `Cannot access camera here (${escapeHtml(err.message)}). Download this HTML file, upload it to an HTTPS host like Netlify Drop or GitHub Pages, and open that URL on your phone.`,
+          true
+        );
+      }
+    }
+
+    // UI events
+    $('btnPause').addEventListener('click', () => {
+      state.paused = !state.paused;
+      $('btnPause').textContent = state.paused ? '▶' : '⏸';
+      if (state.paused) {
+        clearTimeout(state.settleTimer);
+        setStatus('paused', 'Paused');
+      } else {
+        setStatus('wait', 'Waiting for question');
+      }
+    });
+
+    $('btnCapture').addEventListener('click', () => {
+      captureAndQuery();
+    });
+
+    $('btnSettings').addEventListener('click', () => {
+      $('chkOpenAI').checked = state.enabled.openai;
+      $('chkMeta').checked = state.enabled.meta;
+      $('chkClaude').checked = state.enabled.claude;
+      $('keyOpenAI').value = state.keys.openai;
+      $('keyOpenRouter').value = state.keys.openrouter;
+      $('keyAnthropic').value = state.keys.anthropic;
+      $('cfgSens').value = state.sensitivity;
+      $('sensVal').textContent = `${state.sensitivity}%`;
+      $('cfgDelay').value = (state.settleMs / 1000).toFixed(1);
+      $('delayVal').textContent = `${(state.settleMs / 1000).toFixed(1)}s`;
+      $('settingsOverlay').classList.add('open');
+    });
+
+    $('btnCloseSettings').addEventListener('click', () => {
+      $('settingsOverlay').classList.remove('open');
+    });
+
+    $('settingsOverlay').addEventListener('click', (e) => {
+      if (e.target === $('settingsOverlay')) $('settingsOverlay').classList.remove('open');
+    });
+
+    $('cfgSens').addEventListener('input', (e) => {
+      $('sensVal').textContent = `${e.target.value}%`;
+    });
+
+    $('cfgDelay').addEventListener('input', (e) => {
+      $('delayVal').textContent = `${Number(e.target.value).toFixed(1)}s`;
+    });
+
+    $('btnSave').addEventListener('click', () => {
+      state.enabled.openai = $('chkOpenAI').checked;
+      state.enabled.meta = $('chkMeta').checked;
+      state.enabled.claude = $('chkClaude').checked;
+      state.keys.openai = $('keyOpenAI').value.trim();
+      state.keys.openrouter = $('keyOpenRouter').value.trim();
+      state.keys.anthropic = $('keyAnthropic').value.trim();
+      state.sensitivity = Number($('cfgSens').value);
+      state.settleMs = Math.round(Number($('cfgDelay').value) * 1000);
+      saveCfg();
+      $('settingsOverlay').classList.remove('open');
+      clearAnswer();
+      setStatus(hasAnyKey() ? 'wait' : 'error', hasAnyKey() ? 'Waiting for question' : 'Add API keys in ⚙');
+    });
+
+    // Boot straight into live camera
+    window.addEventListener('DOMContentLoaded', () => {
+      loadCfg();
+      startCamera();
+    });
+  </script>
+</body>
+</html>
