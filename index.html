@@ -24,7 +24,7 @@
       background: #000;
     }
 
-    /* Matches the center crop region sent to AI (ignores desk, bezel, taskbar & bookmarks) */
+    /* Matches center crop sent to AI & monitored for question changes */
     #guide {
       position: fixed;
       left: 11%;
@@ -65,7 +65,6 @@
     }
     .iconBtn:active { transform: scale(0.94); }
 
-    /* Single Black Status & Answer Box */
     #hud {
       position: fixed;
       left: max(12px, env(safe-area-inset-left));
@@ -73,7 +72,7 @@
       bottom: max(12px, env(safe-area-inset-bottom));
       max-width: 560px;
       margin: 0 auto;
-      background: rgba(0, 0, 0, 0.91);
+      background: rgba(0, 0, 0, 0.92);
       border: 1px solid rgba(255, 255, 255, 0.18);
       border-radius: 16px;
       padding: 12px 15px;
@@ -166,6 +165,10 @@
       justify-content: center;
       flex-shrink: 0;
     }
+    .bigOpt.single {
+      background: #facc15;
+      color: #422006;
+    }
     .matchMeta { min-width: 0; }
     .matchTitle {
       font-size: 18px;
@@ -178,6 +181,7 @@
       color: #86efac;
       margin-top: 2px;
     }
+    .matchSub.single { color: #fde68a; }
 
     .splitList {
       display: flex;
@@ -384,7 +388,6 @@
         <button id="btnCloseSettings" class="closeBtn" type="button">✕</button>
       </div>
 
-      <!-- Daily API Limit Tracker -->
       <div class="usageBox">
         <div class="usageTop">
           <span>Today's API calls (est. limit: 1,500/day)</span>
@@ -392,7 +395,7 @@
         </div>
         <div class="usageBarBg"><div id="usageBarFill" class="usageBarFill" style="width:0%"></div></div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="hint" style="margin:0;">Auto-resets daily. Check official quota in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio</a>.</span>
+          <span class="hint" style="margin:0;">Auto-resets daily. Official quota in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio</a>.</span>
           <button id="btnResetUsage" class="resetLink" type="button">Reset</button>
         </div>
       </div>
@@ -423,15 +426,14 @@
       <hr class="divider" />
 
       <div class="field">
-        <label><span>Screen Change Threshold</span><span id="sensVal">14%</span></label>
-        <input id="cfgSens" type="range" min="6" max="30" step="1" value="14" />
-        <div class="hint">Compares against the <strong>last captured question</strong> (ignores glare &amp; brief flickers).</div>
+        <label><span>New-Question Trigger Threshold</span><span id="sensVal">18%</span></label>
+        <input id="cfgSens" type="range" min="10" max="40" step="1" value="18" />
+        <div class="hint">Uses glare-resistant normalized comparison against the <strong>last answered question</strong>. The answer stays locked permanently until a real new question replaces it.</div>
       </div>
 
       <div class="field">
-        <label><span>Answer Hold Time (no auto re-scan)</span><span id="holdVal">10s</span></label>
-        <input id="cfgHold" type="range" min="3" max="30" step="1" value="10" />
-        <div class="hint">Keeps the answer locked so it never flashes away before you read it. Tap ◎ anytime to force a scan.</div>
+        <label><span>Settle Wait After Screen Change</span><span id="settleVal">1.0s</span></label>
+        <input id="cfgSettle" type="range" min="0.4" max="2.5" step="0.2" value="1.0" />
       </div>
 
       <button id="btnSave" class="saveBtn" type="button">Save &amp; Apply</button>
@@ -441,22 +443,20 @@
   <script>
     const $ = (id) => document.getElementById(id);
 
-    // Center crop matching the guide box (cuts out desk, bezel, taskbar, bookmarks)
     const CROP = { x: 0.11, y: 0.12, w: 0.78, h: 0.66 };
     const DAILY_LIMIT = 1500;
 
     const state = {
       paused: false,
       busy: false,
-      sensitivity: 14,   // % diff vs baseline frame
-      settleMs: 1100,    // wait after confirmed change
-      holdMs: 10000,     // lock answer for 10s so it never disappears quickly
-      lastAnswerAt: 0,
+      sensitivity: 18,      // glare-resistant normalized % threshold
+      settleMs: 1000,       // wait for page animation after confirmed change
       consecutiveHits: 0,
+      hasAnswer: false,
       enabled: { gemFlash: true, gemGemma: true, orAuto: false, orMeta: false },
       keys: { gemini: '', openrouter: '' },
       stream: null,
-      baselineFrame: null, // baseline of the LAST answered question (NOT previous frame!)
+      baselineSig: null,    // normalized contrast signature of last answered question
       watchTimer: null,
       settleTimer: null,
       activeAbort: null,
@@ -465,11 +465,11 @@
     };
 
     const SYSTEM_PROMPT = [
-      'Read the multiple-choice question in the cropped laptop screen photo very carefully.',
-      '1. Copy the key numbers/facts.',
-      '2. Show short step-by-step reasoning or calculation (2 to 5 lines max).',
-      '3. Match your exact result to one of the options (A, B, C, D, or E).',
-      '4. On the VERY LAST line, write ONLY: FINAL: <LETTER> — <option value>'
+      'You are solving a multiple-choice exam question from a photo of a laptop screen.',
+      '1. Carefully read the exact question text, every number, every constraint, and all options.',
+      '2. Solve step by step (verify every arithmetic step and every logical constraint explicitly).',
+      '3. Double-check your final result against EVERY option (A, B, C, D, or E).',
+      '4. On the VERY LAST line, write ONLY: FINAL: <LETTER> — <exact option text/value>'
     ].join('\n');
 
     function todayKey() {
@@ -495,15 +495,11 @@
     }
 
     function saveUsage() {
-      try {
-        localStorage.setItem('autoscan_usage_v1', JSON.stringify(state.usage));
-      } catch (e) {}
+      try { localStorage.setItem('autoscan_usage_v1', JSON.stringify(state.usage)); } catch (e) {}
     }
 
     function bumpUsage(n = 1) {
-      if (state.usage.date !== todayKey()) {
-        state.usage = { date: todayKey(), count: 0 };
-      }
+      if (state.usage.date !== todayKey()) state.usage = { date: todayKey(), count: 0 };
       state.usage.count += n;
       saveUsage();
       renderUsage();
@@ -522,13 +518,13 @@
 
     function loadCfg() {
       try {
-        const raw = localStorage.getItem('autoscan_free_cfg_v5')
-          || localStorage.getItem('autoscan_free_cfg_v4')
-          || localStorage.getItem('autoscan_free_cfg_v3');
+        const raw = localStorage.getItem('autoscan_free_cfg_v6')
+          || localStorage.getItem('autoscan_free_cfg_v5')
+          || localStorage.getItem('autoscan_free_cfg_v4');
         if (!raw) return;
         const c = JSON.parse(raw);
-        if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
-        if (typeof c.holdMs === 'number') state.holdMs = c.holdMs;
+        if (typeof c.sensitivity === 'number') state.sensitivity = Math.max(10, c.sensitivity);
+        if (typeof c.settleMs === 'number') state.settleMs = c.settleMs;
         if (c.keys) {
           if (c.keys.gemini) state.keys.gemini = c.keys.gemini;
           if (c.keys.openrouter) state.keys.openrouter = c.keys.openrouter;
@@ -544,9 +540,9 @@
 
     function saveCfg() {
       try {
-        localStorage.setItem('autoscan_free_cfg_v5', JSON.stringify({
+        localStorage.setItem('autoscan_free_cfg_v6', JSON.stringify({
           sensitivity: state.sensitivity,
-          holdMs: state.holdMs,
+          settleMs: state.settleMs,
           enabled: state.enabled,
           keys: state.keys
         }));
@@ -562,14 +558,13 @@
     function setStatus(kind, text, guideClass = '') {
       const dot = $('dot');
       dot.className = kind;
-      if (kind === 'wait' || kind === 'sending' || kind === 'detected') {
-        dot.classList.add('pulse');
-      }
+      if (kind === 'wait' || kind === 'sending' || kind === 'detected') dot.classList.add('pulse');
       $('statusText').textContent = text;
       $('guide').className = guideClass;
     }
 
     function showError(msg, showRetry = false) {
+      state.hasAnswer = false;
       const area = $('answerArea');
       area.className = 'show';
       area.innerHTML = `<div class="errorMsg">${msg}</div>` +
@@ -590,32 +585,38 @@
       const area = $('answerArea');
 
       if (entries.length === 0) {
-        if (errors.length === 0) return; // aborted cleanly
+        if (errors.length === 0) return;
         const errText = errors.map((r) => `${r.name}: ${escapeHtml(r.error)}`).join(' · ');
         setStatus('error', 'Error reading answer');
         showError(errText, false);
         return;
       }
 
+      state.hasAnswer = true;
       const unique = [...new Set(entries.map((r) => r.option.toUpperCase()))];
       area.className = 'show';
 
       if (unique.length === 1) {
         const opt = unique[0];
+        const isVerified = entries.length >= 2;
         const names = entries.map((r) => r.name).join(' + ');
         const lbl = entries[0].label || '';
-        setStatus('wait', 'Answer locked — change screen for next', 'ready');
+        setStatus(
+          isVerified ? 'wait' : 'detected',
+          isVerified ? 'Verified match — locked until next question' : 'Single model only — verify carefully',
+          isVerified ? 'ready' : 'active'
+        );
         area.innerHTML = `
           <div class="matchAnswer">
-            <div class="bigOpt">${opt}</div>
+            <div class="bigOpt ${isVerified ? '' : 'single'}">${opt}</div>
             <div class="matchMeta">
               <div class="matchTitle">Option ${opt}${lbl ? ' · ' + escapeHtml(lbl) : ''}</div>
-              <div class="matchSub">${entries.length > 1 ? 'Match' : 'Single answer'} (${escapeHtml(names)})</div>
+              <div class="matchSub ${isVerified ? '' : 'single'}">${isVerified ? 'Both agree' : 'Not double-verified'} (${escapeHtml(names)})</div>
             </div>
           </div>
         `;
       } else {
-        setStatus('detected', 'Answers differ — compare below', 'active');
+        setStatus('detected', 'Models disagree — locked until next question', 'active');
         area.innerHTML = `<div class="splitList">` +
           entries.map((r) => `
             <div class="splitRow">
@@ -655,7 +656,8 @@
       return endLetter ? { option: endLetter[1].toUpperCase(), label: '', reason: reasonLine } : null;
     }
 
-    async function callGoogleAI(displayName, modelId, dataUrl, signal) {
+    // Retry once automatically on transient 503/500/429 spikes
+    async function callGoogleAI(displayName, modelId, dataUrl, signal, attempt = 0) {
       bumpUsage(1);
       const base64 = dataUrl.split(',')[1];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
@@ -674,14 +676,21 @@
                 { inline_data: { mime_type: 'image/jpeg', data: base64 } }
               ]
             }],
-            generationConfig: { temperature: 0, maxOutputTokens: 600 }
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 1500
+            }
           })
         });
         if (!res.ok) {
+          if ([429, 500, 502, 503].includes(res.status) && attempt === 0 && !signal.aborted) {
+            await new Promise((r) => setTimeout(r, 900));
+            return callGoogleAI(displayName, modelId, dataUrl, signal, 1);
+          }
           let detail = `HTTP ${res.status}`;
           try {
             const j = await res.json();
-            if (j?.error?.message) detail = `${res.status}: ${String(j.error.message).slice(0, 70)}`;
+            if (j?.error?.message) detail = `${res.status}: ${String(j.error.message).slice(0, 65)}`;
           } catch (e) {}
           return { name: displayName, error: detail };
         }
@@ -710,7 +719,7 @@
         body: JSON.stringify({
           model,
           temperature: 0,
-          max_tokens: 600,
+          max_tokens: 1200,
           messages: [
             { role: 'user', content: [
               { type: 'text', text: SYSTEM_PROMPT },
@@ -756,8 +765,8 @@
       }
     }
 
-    // Read center-cropped frame into diff canvas (matches guide box)
-    function sampleCenterFrame() {
+    // Glare & exposure resistant normalized grayscale signature (zero-mean, unit-std)
+    function sampleNormalizedSig() {
       const v = $('video');
       if (!v || v.readyState < 2) return null;
       const sx = v.videoWidth * CROP.x;
@@ -768,22 +777,38 @@
       const dc = $('diffCanvas');
       const ctx = dc.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(v, sx, sy, sw, sh, 0, 0, dc.width, dc.height);
-      return new Uint8ClampedArray(ctx.getImageData(0, 0, dc.width, dc.height).data);
-    }
-
-    function diffPct(a, b) {
-      if (!a || !b || a.length !== b.length) return 0;
-      let sum = 0;
-      const pixels = a.length / 4;
-      for (let i = 0; i < a.length; i += 4) {
-        const l1 = (a[i] + a[i + 1] + a[i + 2]) / 3;
-        const l2 = (b[i] + b[i + 1] + b[i + 2]) / 3;
-        sum += Math.abs(l2 - l1);
+      const data = ctx.getImageData(0, 0, dc.width, dc.height).data;
+      const n = dc.width * dc.height;
+      const lum = new Float32Array(n);
+      let mean = 0;
+      for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+        const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        lum[p] = g;
+        mean += g;
       }
-      return (sum / (pixels * 255)) * 100;
+      mean /= n;
+
+      let variance = 0;
+      for (let p = 0; p < n; p++) {
+        const d = lum[p] - mean;
+        variance += d * d;
+      }
+      const std = Math.sqrt(variance / n) || 1;
+      for (let p = 0; p < n; p++) {
+        lum[p] = (lum[p] - mean) / std;
+      }
+      return lum;
     }
 
-    // Crisp horizontal center-cropped capture (0° fixed for desk setup)
+    // Returns 0..100% structural dissimilarity (immune to brightness/glare shifts)
+    function sigDiffPct(a, b) {
+      if (!a || !b || a.length !== b.length) return 0;
+      let dot = 0;
+      for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+      const corr = Math.max(-1, Math.min(1, dot / a.length)); // 1 = identical layout, 0 = totally different
+      return ((1 - corr) / 2) * 100;
+    }
+
     function grabCroppedFrame() {
       const v = $('video');
       if (!v || v.readyState < 2) return null;
@@ -801,7 +826,7 @@
       return c.toDataURL('image/jpeg', 0.90);
     }
 
-    async function captureAndQuery(force = false) {
+    async function captureAndQuery() {
       if (!hasAnyKey()) {
         setStatus('error', 'No API key set — tap ⚙');
         showError('Add a free Google AI Studio key (aistudio.google.com/apikey) in Settings ⚙.');
@@ -809,13 +834,13 @@
       }
 
       const img = grabCroppedFrame();
-      const newBaseline = sampleCenterFrame();
-      if (!img || !newBaseline) {
+      const newSig = sampleNormalizedSig();
+      if (!img || !newSig) {
         setStatus('error', 'Camera frame not ready');
         return;
       }
 
-      // Abort any stale in-flight request from the previous question!
+      // Immediately cancel any previous question's in-flight request!
       if (state.activeAbort) {
         state.activeAbort.abort();
       }
@@ -824,15 +849,14 @@
       const seq = ++state.requestSeq;
 
       state.busy = true;
-      state.baselineFrame = newBaseline; // lock baseline immediately to THIS question
+      state.baselineSig = newSig;
       state.consecutiveHits = 0;
+      state.hasAnswer = false;
 
-      // Clear previous answer only when we actually send the new question
-      if (force || $('answerArea').classList.contains('show')) {
-        $('answerArea').className = '';
-        $('answerArea').innerHTML = '';
-      }
-      setStatus('sending', 'Sending new question…', 'processing');
+      // Clear previous answer ONLY right here when submitting the confirmed new question
+      $('answerArea').className = '';
+      $('answerArea').innerHTML = '';
+      setStatus('sending', 'Solving new question…', 'processing');
 
       const jobs = [];
       if (state.keys.gemini && state.enabled.gemFlash) {
@@ -849,11 +873,10 @@
       }
 
       const results = await Promise.all(jobs);
-      if (seq !== state.requestSeq) return; // superseded by newer question!
+      if (seq !== state.requestSeq) return; // stale result dropped!
 
       state.busy = false;
       state.activeAbort = null;
-      state.lastAnswerAt = Date.now();
       showAnswer(results);
     }
 
@@ -861,40 +884,46 @@
       if (state.watchTimer) clearInterval(state.watchTimer);
       state.watchTimer = setInterval(() => {
         if (state.paused) return;
-        const curr = sampleCenterFrame();
+        const curr = sampleNormalizedSig();
         if (!curr) return;
 
-        // First frame becomes baseline (don't blindly fire until user clicks ◎ or screen changes)
-        if (!state.baselineFrame) {
-          state.baselineFrame = curr;
+        if (!state.baselineSig) {
+          state.baselineSig = curr;
           return;
         }
 
-        const pct = diffPct(state.baselineFrame, curr);
+        const pct = sigDiffPct(state.baselineSig, curr);
         $('diffText').textContent = `${pct.toFixed(0)}%`;
-
-        // Hold answer steady for holdMs so it NEVER disappears right after showing!
-        const msSinceAnswer = Date.now() - state.lastAnswerAt;
-        if (!state.busy && state.lastAnswerAt > 0 && msSinceAnswer < state.holdMs) {
-          const left = Math.ceil((state.holdMs - msSinceAnswer) / 1000);
-          $('statusText').textContent = `Answer locked (${left}s) — tap ◎ to skip`;
-          return;
-        }
 
         if (pct >= state.sensitivity) {
           state.consecutiveHits += 1;
-          // Require 2 consecutive polls above threshold to ignore glare/blink
-          if (state.consecutiveHits >= 2) {
-            clearTimeout(state.settleTimer);
-            setStatus('detected', 'New question detected — settling…', 'active');
+          // Require 2 consecutive polls above threshold so cursor/glare never triggers
+          if (state.consecutiveHits >= 2 && !state.settleTimer) {
+            setStatus('detected', 'New question detected — waiting to settle…', 'active');
             state.settleTimer = setTimeout(() => {
-              captureAndQuery(false);
+              state.settleTimer = null;
+              // Re-check once more after settle wait before burning an API call!
+              const settled = sampleNormalizedSig();
+              if (settled && sigDiffPct(state.baselineSig, settled) >= state.sensitivity) {
+                captureAndQuery();
+              } else {
+                state.consecutiveHits = 0;
+                if (state.hasAnswer) {
+                  setStatus('wait', 'Answer locked — waiting for next question', 'ready');
+                } else {
+                  setStatus('wait', 'Waiting for question');
+                }
+              }
             }, state.settleMs);
           }
         } else {
           state.consecutiveHits = 0;
-          if (!state.busy && !$('answerArea').classList.contains('show')) {
-            setStatus('wait', hasAnyKey() ? 'Waiting for question' : 'Add free key in ⚙');
+          if (state.settleTimer) {
+            clearTimeout(state.settleTimer);
+            state.settleTimer = null;
+          }
+          if (!state.busy && !state.hasAnswer && !$('answerArea').classList.contains('show')) {
+            setStatus('wait', hasAnyKey() ? 'Waiting for question (or tap ◎)' : 'Add free key in ⚙');
           }
         }
       }, 500);
@@ -906,9 +935,7 @@
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           throw new Error('Open this file from your GitHub Pages HTTPS URL.');
         }
-        if (state.stream) {
-          state.stream.getTracks().forEach((t) => t.stop());
-        }
+        if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
@@ -919,9 +946,9 @@
         });
         state.stream = stream;
         $('video').srcObject = stream;
-        state.baselineFrame = null;
+        state.baselineSig = null;
         startWatchLoop();
-        setStatus('wait', hasAnyKey() ? 'Waiting for question (or tap ◎)' : 'Camera ready — add free key in ⚙');
+        setStatus('wait', hasAnyKey() ? 'Ready — tap ◎ on Question 1' : 'Camera ready — add free key in ⚙');
       } catch (err) {
         setStatus('error', 'Camera blocked');
         showError(`Cannot access camera (${escapeHtml(err.message)}).`, true);
@@ -933,15 +960,17 @@
       $('btnPause').textContent = state.paused ? '▶' : '⏸';
       if (state.paused) {
         clearTimeout(state.settleTimer);
-        setStatus('paused', 'Paused — answer kept on screen');
+        state.settleTimer = null;
+        setStatus('paused', 'Paused — answer stays locked');
       } else {
-        setStatus('wait', 'Waiting for question');
+        setStatus('wait', state.hasAnswer ? 'Answer locked — watching next' : 'Waiting for question');
       }
     });
 
     $('btnCapture').addEventListener('click', () => {
       clearTimeout(state.settleTimer);
-      captureAndQuery(true);
+      state.settleTimer = null;
+      captureAndQuery();
     });
 
     $('btnSettings').addEventListener('click', () => {
@@ -954,8 +983,8 @@
       $('chkORMeta').checked = state.enabled.orMeta;
       $('cfgSens').value = state.sensitivity;
       $('sensVal').textContent = `${state.sensitivity}%`;
-      $('cfgHold').value = Math.round(state.holdMs / 1000);
-      $('holdVal').textContent = `${Math.round(state.holdMs / 1000)}s`;
+      $('cfgSettle').value = (state.settleMs / 1000).toFixed(1);
+      $('settleVal').textContent = `${(state.settleMs / 1000).toFixed(1)}s`;
       $('settingsOverlay').classList.add('open');
     });
 
@@ -964,7 +993,7 @@
       if (e.target === $('settingsOverlay')) $('settingsOverlay').classList.remove('open');
     });
     $('cfgSens').addEventListener('input', (e) => { $('sensVal').textContent = `${e.target.value}%`; });
-    $('cfgHold').addEventListener('input', (e) => { $('holdVal').textContent = `${e.target.value}s`; });
+    $('cfgSettle').addEventListener('input', (e) => { $('settleVal').textContent = `${Number(e.target.value).toFixed(1)}s`; });
 
     $('btnResetUsage').addEventListener('click', () => {
       state.usage = { date: todayKey(), count: 0 };
@@ -980,10 +1009,10 @@
       state.enabled.orAuto = $('chkORAuto').checked;
       state.enabled.orMeta = $('chkORMeta').checked;
       state.sensitivity = Number($('cfgSens').value);
-      state.holdMs = Number($('cfgHold').value) * 1000;
+      state.settleMs = Math.round(Number($('cfgSettle').value) * 1000);
       saveCfg();
       $('settingsOverlay').classList.remove('open');
-      setStatus(hasAnyKey() ? 'wait' : 'error', hasAnyKey() ? 'Waiting for question' : 'Add free key in ⚙');
+      setStatus(hasAnyKey() ? 'wait' : 'error', hasAnyKey() ? 'Ready — tap ◎ on Question 1' : 'Add free key in ⚙');
     });
 
     window.addEventListener('DOMContentLoaded', () => {
