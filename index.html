@@ -155,9 +155,7 @@
       justify-content: center;
       flex-shrink: 0;
     }
-    .matchMeta {
-      min-width: 0;
-    }
+    .matchMeta { min-width: 0; }
     .matchTitle {
       font-size: 19px;
       font-weight: 800;
@@ -260,6 +258,32 @@
       font-size: 13px;
     }
     .field input[type="range"] { width: 100%; accent-color: #22c55e; }
+    .badgeFree {
+      font-size: 10px;
+      font-weight: 700;
+      color: #4ade80;
+      background: rgba(34, 197, 94, 0.14);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .modelChecks {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .modelChk {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      background: #18181b;
+      border: 1px solid #27272a;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: #e4e4e7;
+    }
+    .modelChk input { accent-color: #22c55e; }
     .saveBtn {
       width: 100%;
       padding: 12px;
@@ -273,6 +297,8 @@
       margin-top: 6px;
     }
     .hint { font-size: 11px; color: #71717a; margin-top: 4px; line-height: 1.35; }
+    .hint a { color: #4ade80; text-decoration: none; }
+    .divider { border: 0; border-top: 1px solid #27272a; margin: 14px 0; }
   </style>
 </head>
 <body>
@@ -283,7 +309,7 @@
   <div id="topBar">
     <button id="btnPause" class="iconBtn" type="button" title="Pause / Resume">⏸</button>
     <button id="btnCapture" class="iconBtn" type="button" title="Capture Now">◎</button>
-    <button id="btnSettings" class="iconBtn" type="button" title="Settings & API Keys">⚙</button>
+    <button id="btnSettings" class="iconBtn" type="button" title="Settings & Free Key">⚙</button>
   </div>
 
   <!-- Compact Black Status & Answer Box -->
@@ -306,30 +332,37 @@
   <div id="settingsOverlay">
     <div id="settingsSheet">
       <div class="sheetHeader">
-        <h2>API Keys &amp; Trigger</h2>
+        <h2>Free AI Key &amp; Trigger</h2>
         <button id="btnCloseSettings" class="closeBtn" type="button">✕</button>
       </div>
 
       <div class="field">
-        <label><span>ChatGPT — OpenAI API Key</span><input id="chkOpenAI" type="checkbox" checked /></label>
-        <input id="keyOpenAI" type="password" placeholder="sk-..." autocomplete="off" />
+        <label>
+          <span>OpenRouter API Key (One key runs all)</span>
+          <span class="badgeFree">FREE · NO CARD</span>
+        </label>
+        <input id="keyOpenRouter" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+        <div class="hint">Sign up free at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> (no credit card). Free models below cost $0 (up to 50 req/day).</div>
+
+        <div class="modelChecks">
+          <label class="modelChk"><input id="chkGemma" type="checkbox" checked /> Gemma 4 31B</label>
+          <label class="modelChk"><input id="chkQwen" type="checkbox" checked /> Qwen 3.8 27B</label>
+          <label class="modelChk"><input id="chkFreeRouter" type="checkbox" /> Free Router</label>
+          <label class="modelChk"><input id="chkOpenAI" type="checkbox" /> ChatGPT (paid)</label>
+        </div>
       </div>
 
-      <div class="field">
-        <label><span>Meta AI (Llama) — OpenRouter API Key</span><input id="chkMeta" type="checkbox" checked /></label>
-        <input id="keyOpenRouter" type="password" placeholder="sk-or-..." autocomplete="off" />
-        <div class="hint">Also runs Claude automatically if Anthropic key below is left empty.</div>
-      </div>
+      <hr class="divider" />
 
       <div class="field">
-        <label><span>Claude — Anthropic API Key (optional)</span><input id="chkClaude" type="checkbox" checked /></label>
-        <input id="keyAnthropic" type="password" placeholder="sk-ant-..." autocomplete="off" />
+        <label><span>Optional: OpenAI API Key (only if checked)</span></label>
+        <input id="keyOpenAI" type="password" placeholder="sk-... (optional)" autocomplete="off" />
       </div>
 
       <div class="field">
         <label><span>Screen Change Sensitivity</span><span id="sensVal">8%</span></label>
         <input id="cfgSens" type="range" min="2" max="25" step="1" value="8" />
-        <div class="hint">Lower = triggers on smaller question text changes. Raise if glare causes false scans.</div>
+        <div class="hint">Lower = triggers on smaller text changes. Raise if glare causes false scans.</div>
       </div>
 
       <div class="field">
@@ -349,8 +382,8 @@
       busy: false,
       sensitivity: 8,
       settleMs: 1200,
-      enabled: { openai: true, meta: true, claude: true },
-      keys: { openai: '', openrouter: '', anthropic: '' },
+      enabled: { gemma: true, qwen: true, freeRouter: false, openai: false },
+      keys: { openrouter: '', openai: '' },
       stream: null,
       prevFrame: null,
       watchTimer: null,
@@ -362,7 +395,7 @@
 
     function loadCfg() {
       try {
-        const raw = localStorage.getItem('autoscan_live_cfg_v1');
+        const raw = localStorage.getItem('autoscan_free_cfg_v1');
         if (!raw) return;
         const c = JSON.parse(raw);
         if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
@@ -374,7 +407,7 @@
 
     function saveCfg() {
       try {
-        localStorage.setItem('autoscan_live_cfg_v1', JSON.stringify({
+        localStorage.setItem('autoscan_free_cfg_v1', JSON.stringify({
           sensitivity: state.sensitivity,
           settleMs: state.settleMs,
           enabled: state.enabled,
@@ -384,11 +417,9 @@
     }
 
     function hasAnyKey() {
-      return Boolean(
-        (state.enabled.openai && state.keys.openai) ||
-        (state.enabled.meta && state.keys.openrouter) ||
-        (state.enabled.claude && (state.keys.anthropic || state.keys.openrouter))
-      );
+      const orActive = state.keys.openrouter && (state.enabled.gemma || state.enabled.qwen || state.enabled.freeRouter);
+      const oaActive = state.keys.openai && state.enabled.openai;
+      return Boolean(orActive || oaActive);
     }
 
     function setStatus(kind, text, guideClass = '') {
@@ -415,6 +446,12 @@
       if (retry) retry.addEventListener('click', startCamera);
     }
 
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
     function showAnswer(results) {
       const entries = Object.entries(results).filter(([, r]) => r && r.option && r.option !== '?');
       const errors = Object.entries(results).filter(([, r]) => r && r.error);
@@ -423,7 +460,7 @@
       if (entries.length === 0) {
         const errText = errors.length
           ? errors.map(([name, r]) => `${name}: ${r.error}`).join(' · ')
-          : 'No valid option detected. Check framing and API keys.';
+          : 'No valid option detected. Check framing and key.';
         setStatus('error', 'Error reading answer');
         showError(errText, false);
         return;
@@ -459,12 +496,6 @@
       }
     }
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }[c]));
-    }
-
     function parseJson(raw) {
       if (!raw) return null;
       const clean = raw.replace(/```json|```/gi, '').trim();
@@ -475,28 +506,6 @@
       } catch (e) {}
       const m = clean.match(/\b(?:option|answer)\s*[:\-]?\s*([A-E])\b/i) || clean.match(/\b([A-E])\b/);
       return m ? { option: m[1].toUpperCase(), label: '' } : null;
-    }
-
-    async function callOpenAI(dataUrl) {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${state.keys.openai}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          temperature: 0,
-          max_tokens: 90,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
-          ]
-        })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      return parseJson(data.choices?.[0]?.message?.content);
     }
 
     async function callOpenRouter(model, dataUrl) {
@@ -523,29 +532,26 @@
       return parseJson(data.choices?.[0]?.message?.content);
     }
 
-    async function callAnthropic(dataUrl) {
-      const base64 = dataUrl.split(',')[1];
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
+    async function callOpenAI(dataUrl) {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': state.keys.anthropic,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true'
+          'Authorization': `Bearer ${state.keys.openai}`
         },
         body: JSON.stringify({
-          model: 'claude-3-5-haiku-20241022',
+          model: 'gpt-4o-mini',
+          temperature: 0,
           max_tokens: 90,
-          system: SYSTEM_PROMPT,
-          messages: [{
-            role: 'user',
-            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64 } }]
-          }]
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
+          ]
         })
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      return parseJson(data.content?.[0]?.text);
+      return parseJson(data.choices?.[0]?.message?.content);
     }
 
     function grabFrame() {
@@ -563,8 +569,8 @@
     async function captureAndQuery() {
       if (state.busy) return;
       if (!hasAnyKey()) {
-        setStatus('error', 'No API keys set — tap ⚙');
-        showError('Add at least one API key (OpenAI, OpenRouter, or Anthropic) in Settings ⚙.');
+        setStatus('error', 'No API key set — tap ⚙');
+        showError('Get a free OpenRouter key at openrouter.ai/keys (no credit card) and paste it in Settings ⚙.');
         return;
       }
 
@@ -581,34 +587,33 @@
       const results = {};
       const jobs = [];
 
-      if (state.enabled.openai && state.keys.openai) {
+      if (state.keys.openrouter && state.enabled.gemma) {
+        jobs.push(
+          callOpenRouter('google/gemma-4-31b-it:free', img)
+            .then((r) => { results['Gemma 4'] = r; })
+            .catch((e) => { results['Gemma 4'] = { error: e.message }; })
+        );
+      }
+      if (state.keys.openrouter && state.enabled.qwen) {
+        jobs.push(
+          callOpenRouter('qwen/qwen3.8-27b:free', img)
+            .then((r) => { results['Qwen 3.8'] = r; })
+            .catch((e) => { results['Qwen 3.8'] = { error: e.message }; })
+        );
+      }
+      if (state.keys.openrouter && state.enabled.freeRouter) {
+        jobs.push(
+          callOpenRouter('openrouter/free', img)
+            .then((r) => { results['Free Router'] = r; })
+            .catch((e) => { results['Free Router'] = { error: e.message }; })
+        );
+      }
+      if (state.keys.openai && state.enabled.openai) {
         jobs.push(
           callOpenAI(img)
             .then((r) => { results['ChatGPT'] = r; })
             .catch((e) => { results['ChatGPT'] = { error: e.message }; })
         );
-      }
-      if (state.enabled.meta && state.keys.openrouter) {
-        jobs.push(
-          callOpenRouter('meta-llama/llama-3.2-11b-vision-instruct', img)
-            .then((r) => { results['Meta AI'] = r; })
-            .catch((e) => { results['Meta AI'] = { error: e.message }; })
-        );
-      }
-      if (state.enabled.claude) {
-        if (state.keys.anthropic) {
-          jobs.push(
-            callAnthropic(img)
-              .then((r) => { results['Claude'] = r; })
-              .catch((e) => { results['Claude'] = { error: e.message }; })
-          );
-        } else if (state.keys.openrouter) {
-          jobs.push(
-            callOpenRouter('anthropic/claude-3.5-haiku', img)
-              .then((r) => { results['Claude'] = r; })
-              .catch((e) => { results['Claude'] = { error: e.message }; })
-          );
-        }
       }
 
       setStatus('sending', 'Processing answer…', 'processing');
@@ -659,7 +664,7 @@
       clearAnswer();
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          throw new Error('Browser blocked camera. Host this file on HTTPS (e.g., Netlify Drop or GitHub Pages) and open it directly in Chrome/Safari.');
+          throw new Error('Browser blocked camera. Open this file from your GitHub Pages HTTPS URL on your phone.');
         }
         if (state.stream) {
           state.stream.getTracks().forEach((t) => t.stop());
@@ -672,18 +677,10 @@
         $('video').srcObject = stream;
         state.prevFrame = null;
         startWatchLoop();
-
-        if (hasAnyKey()) {
-          setStatus('wait', 'Waiting for question');
-        } else {
-          setStatus('wait', 'Camera ready — add API keys in ⚙');
-        }
+        setStatus('wait', hasAnyKey() ? 'Waiting for question' : 'Camera ready — add free key in ⚙');
       } catch (err) {
         setStatus('error', 'Camera blocked');
-        showError(
-          `Cannot access camera here (${escapeHtml(err.message)}). Download this HTML file, upload it to an HTTPS host like Netlify Drop or GitHub Pages, and open that URL on your phone.`,
-          true
-        );
+        showError(`Cannot access camera (${escapeHtml(err.message)}).`, true);
       }
     }
 
@@ -699,17 +696,15 @@
       }
     });
 
-    $('btnCapture').addEventListener('click', () => {
-      captureAndQuery();
-    });
+    $('btnCapture').addEventListener('click', () => captureAndQuery());
 
     $('btnSettings').addEventListener('click', () => {
-      $('chkOpenAI').checked = state.enabled.openai;
-      $('chkMeta').checked = state.enabled.meta;
-      $('chkClaude').checked = state.enabled.claude;
-      $('keyOpenAI').value = state.keys.openai;
       $('keyOpenRouter').value = state.keys.openrouter;
-      $('keyAnthropic').value = state.keys.anthropic;
+      $('keyOpenAI').value = state.keys.openai;
+      $('chkGemma').checked = state.enabled.gemma;
+      $('chkQwen').checked = state.enabled.qwen;
+      $('chkFreeRouter').checked = state.enabled.freeRouter;
+      $('chkOpenAI').checked = state.enabled.openai;
       $('cfgSens').value = state.sensitivity;
       $('sensVal').textContent = `${state.sensitivity}%`;
       $('cfgDelay').value = (state.settleMs / 1000).toFixed(1);
@@ -717,38 +712,28 @@
       $('settingsOverlay').classList.add('open');
     });
 
-    $('btnCloseSettings').addEventListener('click', () => {
-      $('settingsOverlay').classList.remove('open');
-    });
-
+    $('btnCloseSettings').addEventListener('click', () => $('settingsOverlay').classList.remove('open'));
     $('settingsOverlay').addEventListener('click', (e) => {
       if (e.target === $('settingsOverlay')) $('settingsOverlay').classList.remove('open');
     });
-
-    $('cfgSens').addEventListener('input', (e) => {
-      $('sensVal').textContent = `${e.target.value}%`;
-    });
-
-    $('cfgDelay').addEventListener('input', (e) => {
-      $('delayVal').textContent = `${Number(e.target.value).toFixed(1)}s`;
-    });
+    $('cfgSens').addEventListener('input', (e) => { $('sensVal').textContent = `${e.target.value}%`; });
+    $('cfgDelay').addEventListener('input', (e) => { $('delayVal').textContent = `${Number(e.target.value).toFixed(1)}s`; });
 
     $('btnSave').addEventListener('click', () => {
-      state.enabled.openai = $('chkOpenAI').checked;
-      state.enabled.meta = $('chkMeta').checked;
-      state.enabled.claude = $('chkClaude').checked;
-      state.keys.openai = $('keyOpenAI').value.trim();
       state.keys.openrouter = $('keyOpenRouter').value.trim();
-      state.keys.anthropic = $('keyAnthropic').value.trim();
+      state.keys.openai = $('keyOpenAI').value.trim();
+      state.enabled.gemma = $('chkGemma').checked;
+      state.enabled.qwen = $('chkQwen').checked;
+      state.enabled.freeRouter = $('chkFreeRouter').checked;
+      state.enabled.openai = $('chkOpenAI').checked;
       state.sensitivity = Number($('cfgSens').value);
       state.settleMs = Math.round(Number($('cfgDelay').value) * 1000);
       saveCfg();
       $('settingsOverlay').classList.remove('open');
       clearAnswer();
-      setStatus(hasAnyKey() ? 'wait' : 'error', hasAnyKey() ? 'Waiting for question' : 'Add API keys in ⚙');
+      setStatus(hasAnyKey() ? 'wait' : 'error', hasAnyKey() ? 'Waiting for question' : 'Add free key in ⚙');
     });
 
-    // Boot straight into live camera
     window.addEventListener('DOMContentLoaded', () => {
       loadCfg();
       startCamera();
