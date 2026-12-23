@@ -45,21 +45,24 @@
       z-index: 20;
     }
     .iconBtn {
-      width: 42px;
+      min-width: 42px;
       height: 42px;
-      border-radius: 50%;
+      padding: 0 10px;
+      border-radius: 999px;
       border: 1px solid rgba(255, 255, 255, 0.22);
       background: rgba(0, 0, 0, 0.72);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       color: #fff;
-      font-size: 18px;
+      font-size: 16px;
+      font-weight: 700;
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
     }
     .iconBtn:active { transform: scale(0.94); }
+    #btnRotate { font-size: 12px; gap: 3px; }
 
     #hud {
       position: fixed;
@@ -171,17 +174,22 @@
     }
     .splitRow {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
+      flex-direction: column;
+      gap: 2px;
       background: rgba(250, 204, 21, 0.1);
       border: 1px solid rgba(250, 204, 21, 0.35);
       border-radius: 10px;
       padding: 8px 12px;
+    }
+    .splitTop {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       font-size: 13px;
     }
     .splitModel { font-weight: 700; color: #fde68a; }
     .splitOpt { font-weight: 800; font-size: 15px; color: #fff; }
+    .splitReason { font-size: 11px; color: #d4d4d8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .errorMsg { font-size: 12px; color: #fca5a5; line-height: 1.4; }
     .retryBtn {
       margin-top: 8px;
@@ -310,6 +318,7 @@
   <div id="guide"></div>
 
   <div id="topBar">
+    <button id="btnRotate" class="iconBtn" type="button" title="Rotate captured image upright">↻ 0°</button>
     <button id="btnPause" class="iconBtn" type="button" title="Pause / Resume">⏸</button>
     <button id="btnCapture" class="iconBtn" type="button" title="Capture Now">◎</button>
     <button id="btnSettings" class="iconBtn" type="button" title="Settings & Free Keys">⚙</button>
@@ -342,7 +351,7 @@
           <span class="badgeFree">FREE · 1,500/DAY</span>
         </label>
         <input id="keyGemini" type="password" placeholder="AIza..." autocomplete="off" />
-        <div class="hint">Free, no credit card at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Runs Gemini Flash + Gemma 4 directly (avoids OpenRouter 503 overload).</div>
+        <div class="hint">Free, no credit card at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Uses step-by-step math before picking the final option.</div>
         <div class="modelChecks">
           <label class="modelChk"><input id="chkGemFlash" type="checkbox" checked /> Gemini 3.5 Flash</label>
           <label class="modelChk"><input id="chkGemGemma" type="checkbox" checked /> Gemma 4 26B</label>
@@ -388,6 +397,7 @@
       busy: false,
       sensitivity: 8,
       settleMs: 1200,
+      rotationDeg: 0, // 0, 90, 180, 270
       enabled: { gemFlash: true, gemGemma: true, orAuto: false, orMeta: false },
       keys: { gemini: '', openrouter: '' },
       stream: null,
@@ -396,18 +406,26 @@
       settleTimer: null
     };
 
-    const SYSTEM_PROMPT =
-      'Read the multiple-choice question in this photo. Solve it carefully and reply ONLY with raw JSON: {"option":"B","label":"Short text of option"}';
+    // Step-by-step reasoning FIRST, then exact FINAL line = dramatically higher accuracy
+    const SYSTEM_PROMPT = [
+      'Read the multiple-choice question in the image very carefully (note: it may be a photo of a laptop screen).',
+      '1. Copy the key numbers/facts.',
+      '2. Show your short step-by-step calculation or reasoning (2 to 5 lines max).',
+      '3. Match your exact result to one of the options (A, B, C, D, or E).',
+      '4. On the VERY LAST line, write ONLY: FINAL: <LETTER> — <option value>'
+    ].join('\n');
 
     function loadCfg() {
       try {
-        const raw = localStorage.getItem('autoscan_free_cfg_v3')
+        const raw = localStorage.getItem('autoscan_free_cfg_v4')
+          || localStorage.getItem('autoscan_free_cfg_v3')
           || localStorage.getItem('autoscan_free_cfg_v2')
           || localStorage.getItem('autoscan_free_cfg_v1');
         if (!raw) return;
         const c = JSON.parse(raw);
         if (typeof c.sensitivity === 'number') state.sensitivity = c.sensitivity;
         if (typeof c.settleMs === 'number') state.settleMs = c.settleMs;
+        if (typeof c.rotationDeg === 'number') state.rotationDeg = c.rotationDeg % 360;
         if (c.keys) {
           if (c.keys.gemini) state.keys.gemini = c.keys.gemini;
           if (c.keys.openrouter) state.keys.openrouter = c.keys.openrouter;
@@ -419,13 +437,15 @@
           if (c.enabled.orMeta !== undefined) state.enabled.orMeta = c.enabled.orMeta;
         }
       } catch (e) {}
+      $('btnRotate').textContent = `↻ ${state.rotationDeg}°`;
     }
 
     function saveCfg() {
       try {
-        localStorage.setItem('autoscan_free_cfg_v3', JSON.stringify({
+        localStorage.setItem('autoscan_free_cfg_v4', JSON.stringify({
           sensitivity: state.sensitivity,
           settleMs: state.settleMs,
+          rotationDeg: state.rotationDeg,
           enabled: state.enabled,
           keys: state.keys
         }));
@@ -504,29 +524,46 @@
         area.innerHTML = `<div class="splitList">` +
           entries.map((r) => `
             <div class="splitRow">
-              <span class="splitModel">${escapeHtml(r.name)}</span>
-              <span class="splitOpt">Option ${r.option.toUpperCase()}</span>
+              <div class="splitTop">
+                <span class="splitModel">${escapeHtml(r.name)}</span>
+                <span class="splitOpt">Option ${r.option.toUpperCase()}${r.label ? ' (' + escapeHtml(r.label) + ')' : ''}</span>
+              </div>
+              ${r.reason ? `<div class="splitReason">${escapeHtml(r.reason)}</div>` : ''}
             </div>
           `).join('') +
           `</div>`;
       }
     }
 
-    function parseJson(raw) {
+    // Parse "FINAL: D — 250" from end of step-by-step response
+    function parseAnswer(raw) {
       if (!raw) return null;
-      const clean = raw.replace(/```json|```/gi, '').trim();
-      try {
-        const obj = JSON.parse(clean);
-        const opt = String(obj.option || '').trim().toUpperCase().match(/^[A-E]/)?.[0];
-        if (opt) return { option: opt, label: String(obj.label || '').slice(0, 50) };
-      } catch (e) {}
-      const m = clean.match(/"option"\s*:\s*"([A-E])"/i)
-        || clean.match(/\b(?:option|answer)\s*[:\-]?\s*([A-E])\b/i)
-        || clean.match(/\b([A-E])\b/);
-      return m ? { option: m[1].toUpperCase(), label: '' } : null;
+      const text = String(raw).trim();
+      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+      const reasonLine = lines.length >= 2 ? lines[lines.length - 2].replace(/^[\-\*\d\.]+\s*/, '').slice(0, 75) : '';
+
+      // Primary: explicit FINAL: X line
+      const finalMatch = text.match(/FINAL\s*[:\-]\s*\**([A-E])\**\s*(?:[—\-–:]\s*([^\n]+))?/i);
+      if (finalMatch) {
+        return {
+          option: finalMatch[1].toUpperCase(),
+          label: (finalMatch[2] || '').replace(/\*+/g, '').trim().slice(0, 32),
+          reason: reasonLine
+        };
+      }
+
+      // Secondary: last "Option X" or "Answer: X" mention
+      const allMatches = [...text.matchAll(/\b(?:option|answer)\s*[:\-]?\s*\**([A-E])\**\b/gi)];
+      if (allMatches.length > 0) {
+        const last = allMatches[allMatches.length - 1];
+        return { option: last[1].toUpperCase(), label: '', reason: reasonLine };
+      }
+
+      // Last resort: standalone letter at end
+      const endLetter = lines[lines.length - 1]?.match(/\b([A-E])\b/);
+      return endLetter ? { option: endLetter[1].toUpperCase(), label: '', reason: reasonLine } : null;
     }
 
-    // Direct Google AI Studio API (fast, reliable, free 1,500 req/day)
     async function callGoogleAI(displayName, modelId, dataUrl) {
       const base64 = dataUrl.split(',')[1];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
@@ -546,7 +583,7 @@
             }],
             generationConfig: {
               temperature: 0,
-              maxOutputTokens: 220
+              maxOutputTokens: 600
             }
           })
         });
@@ -560,7 +597,7 @@
         }
         const data = await res.json();
         const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        const parsed = parseJson(text);
+        const parsed = parseAnswer(text);
         if (!parsed) return { name: displayName, error: 'Unreadable reply' };
         return { name: displayName, ...parsed };
       } catch (e) {
@@ -568,7 +605,6 @@
       }
     }
 
-    // OpenRouter backup with automatic retry on 429/500/502/503/404
     async function fetchOpenRouterOnce(model, dataUrl) {
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -581,10 +617,12 @@
         body: JSON.stringify({
           model,
           temperature: 0,
-          max_tokens: 240,
+          max_tokens: 600,
           messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: [{ type: 'image_url', image_url: { url: dataUrl } }] }
+            { role: 'user', content: [
+              { type: 'text', text: SYSTEM_PROMPT },
+              { type: 'image_url', image_url: { url: dataUrl } }
+            ]}
           ]
         })
       });
@@ -599,7 +637,7 @@
         throw err;
       }
       const data = await res.json();
-      const parsed = parseJson(data.choices?.[0]?.message?.content || '');
+      const parsed = parseAnswer(data.choices?.[0]?.message?.content || '');
       if (!parsed) throw new Error('Unreadable reply');
       return parsed;
     }
@@ -623,16 +661,32 @@
       }
     }
 
+    // Crisp 1280px capture with optional rotation so sideways phone captures are sent upright
     function grabFrame() {
       const v = $('video');
       if (!v || v.readyState < 2) return null;
+      const srcW = v.videoWidth || 1280;
+      const srcH = v.videoHeight || 720;
+      const scale = Math.min(1, 1280 / Math.max(srcW, srcH));
+      const w = Math.round(srcW * scale);
+      const h = Math.round(srcH * scale);
+
       const c = $('snapCanvas');
-      const w = Math.min(768, v.videoWidth || 640);
-      const h = Math.round(w * ((v.videoHeight || 360) / (v.videoWidth || 640)));
-      c.width = w;
-      c.height = h;
-      c.getContext('2d').drawImage(v, 0, 0, w, h);
-      return c.toDataURL('image/jpeg', 0.72);
+      const deg = state.rotationDeg;
+      if (deg === 90 || deg === 270) {
+        c.width = h;
+        c.height = w;
+      } else {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext('2d');
+      ctx.save();
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate((deg * Math.PI) / 180);
+      ctx.drawImage(v, -w / 2, -h / 2, w, h);
+      ctx.restore();
+      return c.toDataURL('image/jpeg', 0.88);
     }
 
     async function captureAndQuery() {
@@ -651,7 +705,7 @@
 
       state.busy = true;
       clearAnswer();
-      setStatus('sending', 'Sent question — waiting for answer…', 'processing');
+      setStatus('sending', 'Sent question — solving step by step…', 'processing');
 
       const jobs = [];
       if (state.keys.gemini && state.enabled.gemFlash) {
@@ -667,7 +721,6 @@
         jobs.push(callOpenRouterSafe('Nemotron VL', 'nvidia/nemotron-3.5-super-vl:free', img, 450));
       }
 
-      setStatus('sending', 'Processing answer…', 'processing');
       const results = await Promise.all(jobs);
       showAnswer(results);
       state.busy = false;
@@ -734,6 +787,12 @@
         showError(`Cannot access camera (${escapeHtml(err.message)}).`, true);
       }
     }
+
+    $('btnRotate').addEventListener('click', () => {
+      state.rotationDeg = (state.rotationDeg + 90) % 360;
+      $('btnRotate').textContent = `↻ ${state.rotationDeg}°`;
+      saveCfg();
+    });
 
     $('btnPause').addEventListener('click', () => {
       state.paused = !state.paused;
